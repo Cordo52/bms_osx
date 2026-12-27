@@ -725,7 +725,7 @@ void CThreadPool::AddJob( CJob *pJob )
 	}
 
 	pJob->m_pThreadPool = this;
-	pJob->m_status = JOB_STATUS_PENDING;
+	pJob->StoreStatusRelease( JOB_STATUS_PENDING );
 	InsertJobInQueue( pJob );
 	++m_nJobs;
 }

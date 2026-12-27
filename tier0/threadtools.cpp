@@ -1088,7 +1088,7 @@ ThreadInterlockedLong_t ThreadInterlockedDecrement( ThreadInterlockedLong_t vola
 
 ThreadInterlockedLong_t ThreadInterlockedExchange( ThreadInterlockedLong_t volatile *pDest, ThreadInterlockedLong_t value )
 {
-	return __sync_lock_test_and_set( pDest, value );
+	return __atomic_exchange_n( pDest, value, __ATOMIC_SEQ_CST );
 }
 
 ThreadInterlockedLong_t ThreadInterlockedExchangeAdd( ThreadInterlockedLong_t volatile *pDest, ThreadInterlockedLong_t value )
@@ -1108,7 +1108,7 @@ bool ThreadInterlockedAssignIf( ThreadInterlockedLong_t volatile *pDest, ThreadI
 
 void *ThreadInterlockedExchangePointer( void * volatile *pDest, void *value )
 {
-	return __sync_lock_test_and_set( pDest, value );
+	return __atomic_exchange_n( pDest, value, __ATOMIC_SEQ_CST );
 }
 
 void *ThreadInterlockedCompareExchangePointer( void *volatile *pDest, void *value, void *comperand )

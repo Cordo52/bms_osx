@@ -829,10 +829,24 @@ public:
 	virtual void OnAsyncMapComplete( ITexture* pTex, void* pExtraArgs, void* pMemory, int nPitch ) OVERRIDE { }
 	virtual void OnAsyncReadbackBegin( ITexture* pDst, ITexture* pSrc, void* pExtraArgs ) OVERRIDE
 	{
+#if defined( GNUC )
+		__atomic_store_n( &m_bSignalled, true, __ATOMIC_RELEASE );
+#else
+		ThreadMemoryBarrier();
 		m_bSignalled = true;
+#endif
 	}
 
-	bool IsSignalled() const { return m_bSignalled; }
+	bool IsSignalled() const
+	{
+#if defined( GNUC )
+		return __atomic_load_n( &m_bSignalled, __ATOMIC_ACQUIRE );
+#else
+		bool bSignalled = m_bSignalled;
+		ThreadMemoryBarrier();
+		return bSignalled;
+#endif
+	}
 
 private:
 	CInterlockedInt m_nReferenceCount;
@@ -871,13 +885,27 @@ public:
 		Assert( pTex == m_pTexToMap );
 		m_pMemory = pMemory;
 		m_nPitch = nPitch;
+#if defined( GNUC )
+		__atomic_store_n( &m_bSignalled, true, __ATOMIC_RELEASE );
+#else
+		ThreadMemoryBarrier();
 		m_bSignalled = true;
+#endif
 	}
 
 	virtual void OnAsyncReadbackBegin( ITexture* pDst, ITexture* pSrc, void* pExtraArgs ) OVERRIDE { }
 
 
-	bool IsSignalled() const { return m_bSignalled; }
+	bool IsSignalled() const
+	{
+#if defined( GNUC )
+		return __atomic_load_n( &m_bSignalled, __ATOMIC_ACQUIRE );
+#else
+		bool bSignalled = m_bSignalled;
+		ThreadMemoryBarrier();
+		return bSignalled;
+#endif
+	}
 
 	ITextureInternal* const m_pTexToMap;
 	CInterlockedInt m_nReferenceCount;

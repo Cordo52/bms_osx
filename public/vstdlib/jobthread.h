@@ -472,15 +472,15 @@ public:
 	//-----------------------------------------------------
 	// Fast queries
 	//-----------------------------------------------------
-	bool Executed() const							{ return ( m_status == JOB_OK );	}
-	bool CanExecute() const							{ return ( m_status == JOB_STATUS_PENDING || m_status == JOB_STATUS_UNSERVICED ); }
-	bool IsFinished() const							{ return ( m_status != JOB_STATUS_PENDING && m_status != JOB_STATUS_INPROGRESS && m_status != JOB_STATUS_UNSERVICED ); }
-	JobStatus_t GetStatus() const					{ return m_status; }
+	bool Executed() const							{ return ( LoadStatusAcquire() == JOB_OK );	}
+	bool CanExecute() const							{ JobStatus_t s = LoadStatusAcquire(); return ( s == JOB_STATUS_PENDING || s == JOB_STATUS_UNSERVICED ); }
+	bool IsFinished() const							{ JobStatus_t s = LoadStatusAcquire(); return ( s != JOB_STATUS_PENDING && s != JOB_STATUS_INPROGRESS && s != JOB_STATUS_UNSERVICED ); }
+	JobStatus_t GetStatus() const					{ return LoadStatusAcquire(); }
 
 	/// Slam the status to a particular value.  This is named "slam" instead of "set,"
 	/// to warn you that it should only be used in unusual situations.  Otherwise, the
 	/// job manager really should manage the status for you, and you should not manhandle it.
-	void SlamStatus(JobStatus_t s) { m_status = s; }
+	void SlamStatus(JobStatus_t s) { StoreStatusRelease( s ); }
 	
 	//-----------------------------------------------------
 	// Try to acquire ownership (to satisfy). If you take the lock, you must either execute or abort.
@@ -525,6 +525,24 @@ public:
 private:
 	//-----------------------------------------------------
 	friend class CThreadPool;
+
+	FORCEINLINE JobStatus_t LoadStatusAcquire() const
+	{
+#if defined( GNUC )
+		return __atomic_load_n( &m_status, __ATOMIC_ACQUIRE );
+#else
+		return m_status;
+#endif
+	}
+
+	FORCEINLINE void StoreStatusRelease( JobStatus_t s )
+	{
+#if defined( GNUC )
+		__atomic_store_n( &m_status, s, __ATOMIC_RELEASE );
+#else
+		m_status = s;
+#endif
+	}
 
 	JobStatus_t			m_status;
 	JobPriority_t		m_priority;
@@ -1233,25 +1251,26 @@ inline JobStatus_t CJob::Execute()
 {
 	if ( IsFinished() )
 	{
-		return m_status;
+		return GetStatus();
 	}
 
-	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s %s %d", __FUNCTION__, Describe(), m_status );
+	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s %s %d", __FUNCTION__, Describe(), GetStatus() );
 
 	AUTO_LOCK( m_mutex );
 	AddRef();
 
 	JobStatus_t result;
 
-	switch ( m_status )
+	switch ( LoadStatusAcquire() )
 	{
 	case JOB_STATUS_UNSERVICED:
 	case JOB_STATUS_PENDING:
 		{
 			// Service it
-			m_status = JOB_STATUS_INPROGRESS;
-			result = m_status = DoExecute();
+			StoreStatusRelease( JOB_STATUS_INPROGRESS );
+			result = DoExecute();
 			DoCleanup();
+			StoreStatusRelease( result );
 			m_CompleteEvent.Set();
 			break;
 		}
@@ -1262,12 +1281,12 @@ inline JobStatus_t CJob::Execute()
 
 	case JOB_OK:
 	case JOB_STATUS_ABORTED:
-		result = m_status;
+		result = LoadStatusAcquire();
 		break;
 
 	default:
-		AssertMsg( m_status < JOB_OK, "Unknown job state");
-		result = m_status;
+		AssertMsg( LoadStatusAcquire() < JOB_OK, "Unknown job state");
+		result = LoadStatusAcquire();
 	}
 
 	Release();
@@ -1280,7 +1299,7 @@ inline JobStatus_t CJob::Execute()
 
 inline JobStatus_t CJob::TryExecute()
 {
-	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s %s %d", __FUNCTION__, Describe(), m_status );
+	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s %s %d", __FUNCTION__, Describe(), GetStatus() );
 
 	// TryLock() would only fail if another thread has entered
 	// Execute() or Abort()
@@ -1290,7 +1309,7 @@ inline JobStatus_t CJob::TryExecute()
 		Execute();
 		Unlock();
 	}
-	return m_status;
+	return GetStatus();
 }
 
 //---------------------------------------------------------
@@ -1299,26 +1318,27 @@ inline JobStatus_t CJob::Abort( bool bDiscard )
 {
 	if ( IsFinished() )
 	{
-		return m_status;
+		return GetStatus();
 	}
 
-	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s %s %d", __FUNCTION__, Describe(), m_status );
+	tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "%s %s %d", __FUNCTION__, Describe(), GetStatus() );
 
 	AUTO_LOCK( m_mutex );
 	AddRef();
 
 	JobStatus_t result;
 
-	switch ( m_status )
+	switch ( LoadStatusAcquire() )
 	{
 	case JOB_STATUS_UNSERVICED:
 	case JOB_STATUS_PENDING:
 		{
 			tmZone( TELEMETRY_LEVEL0, TMZF_NONE, "CJob::DoAbort" );
 
-			result = m_status = DoAbort( bDiscard );
+			result = DoAbort( bDiscard );
 			if ( bDiscard )
 				DoCleanup();
+			StoreStatusRelease( result );
 			m_CompleteEvent.Set();
 		}
 		break;
@@ -1326,12 +1346,12 @@ inline JobStatus_t CJob::Abort( bool bDiscard )
 	case JOB_STATUS_ABORTED:
 	case JOB_STATUS_INPROGRESS:
 	case JOB_OK:
-		result = m_status;
+		result = LoadStatusAcquire();
 		break;
 
 	default:
-		AssertMsg( m_status < JOB_OK, "Unknown job state");
-		result = m_status;
+		AssertMsg( LoadStatusAcquire() < JOB_OK, "Unknown job state");
+		result = LoadStatusAcquire();
 	}
 
 	Release();
