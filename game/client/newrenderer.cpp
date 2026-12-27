@@ -2669,18 +2669,21 @@ void CNewRenderer::UpdatePerCamera( CBase3dView *pView, const CViewSetup &view, 
 					continue;
 			}
 
-			newCodeLight_Point_t *pLight = m_PointLightList0[i];
-			pLight->m_bDrawnThisFrame = true;
-			newLightShadowFace_t *pFaces = pLight->m_Faces;
-			for ( int k = 0; k < 6; k++ )
+			for ( int j = 0; j < 6; j++ )
 			{
-				newLightShadowFace_t &face = pFaces[k];
-				if ( face.m_nShadowType > NEWLIGHT_SHADOW_NONE )
+				newCodeLight_Point_t *pLight = m_PointLightList0[i];
+				pLight->m_bDrawnThisFrame = true;
+				newLightShadowFace_t *pFaces = pLight->m_Faces;
+				for ( int k = 0; k < 6; k++ )
 				{
-					if ( face.m_nShadowType == NEWLIGHT_SHADOW_STATIC && face.m_bRendered )
-						continue;
-					face.m_nUpdateCount++;
-					face.m_bNeedsUpdate = true;
+					newLightShadowFace_t &face = pFaces[k];
+					if ( face.m_nShadowType > NEWLIGHT_SHADOW_NONE )
+					{
+						if ( face.m_nShadowType == NEWLIGHT_SHADOW_STATIC && face.m_bRendered )
+							continue;
+						face.m_nUpdateCount++;
+						face.m_bNeedsUpdate = true;
+					}
 				}
 			}
 
