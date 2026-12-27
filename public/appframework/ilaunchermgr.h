@@ -103,6 +103,8 @@ public:
 	virtual void SetGammaRamp( const uint16 *pRed, const uint16 *pGreen, const uint16 *pBlue ) = 0;
 
 	virtual double GetPrevGLSwapWindowTime() = 0;
+
+	virtual bool IsWindowIconic() { return false; }
 };
 
 extern ILauncherMgr *g_pLauncherMgr;

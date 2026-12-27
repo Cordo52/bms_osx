@@ -2910,10 +2910,19 @@ void CMtlDevice::Present()
 	if ( vsync != m_vsync )
 	{
 		DrainPresentThread();		// the layer changes under no present of the thread
-		m_layer.displaySyncEnabled = vsync ? YES : NO;
+		CAMetalLayer *layer = m_layer;
+		const bool enableSync = vsync;
+		if ( layer )
+		{
+			if ( [NSThread isMainThread] )
+				layer.displaySyncEnabled = enableSync ? YES : NO;
+			else
+				dispatch_async( dispatch_get_main_queue(), ^{ layer.displaySyncEnabled = enableSync ? YES : NO; } );
+		}
 		m_vsync = vsync;
 	}
 
+	const bool bIconic = g_pLauncherMgr && g_pLauncherMgr->IsWindowIconic();
 	CMtlTex *bb = d->m_pDefaultColorSurface ? d->m_pDefaultColorSurface->m_tex : nullptr;
 	id<MTLTexture> src = bb ? ( bb->m_resolve ? bb->m_resolve : bb->m_tex ) : nil;
 	const bool threaded = !m_vsync && m_presentThread.joinable() && mtl_present_thread.GetBool();
@@ -2924,7 +2933,12 @@ void CMtlDevice::Present()
 		// (vsync just turned on, or mtl_present_thread 0).
 		DrainPresentThread();
 	}
-	if ( threaded )
+	if ( bIconic )
+	{
+		// Window is minimized/hidden: skip drawable acquisition and present-thread submission,
+		// while still committing m_cmd below so fences and the m_inflight semaphore remain balanced.
+	}
+	else if ( threaded )
 	{
 		// A free staging slot always exists (kMtlPresentSlots); without one this frame is not shown (the
 		// backbuffer is still complete for readbacks).
@@ -3967,6 +3981,10 @@ HRESULT IDirect3DDevice9::BeginScene()
 
 HRESULT IDirect3DDevice9::EndScene()
 {
+	// If the window became iconic mid-frame, CShaderDeviceDx8::Present() will skip Dx9Device()->Present().
+	// Commit any open command buffer here so m_cmd and its m_inflight semaphore slot are not held while minimized.
+	if ( m_mtl && m_mtl->m_cmd && g_pLauncherMgr && g_pLauncherMgr->IsWindowIconic() )
+		m_mtl->Commit( false );
 	return S_OK;
 }
 

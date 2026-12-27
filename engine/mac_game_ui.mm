@@ -52,8 +52,10 @@
 
 	NSScreen *screen = [window screen] ?: [NSScreen mainScreen];
 	const NSRect available = [window contentRectForFrameRect:[screen visibleFrame]];
-	MacGameZoom( NSWidth( available ), NSHeight( available ), restoreWidth, restoreHeight,
-		zoomWidth, zoomHeight );
+	const NSRect availableBacking = [window convertRectToBacking:available];
+	MacGameZoom( (int)NSWidth( available ), (int)NSHeight( available ),
+		(int)NSWidth( availableBacking ), (int)NSHeight( availableBacking ),
+		restoreWidth, restoreHeight, zoomWidth, zoomHeight );
 }
 
 - (void)fullScreenGame:(id)sender

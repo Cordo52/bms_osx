@@ -499,14 +499,6 @@ static bool CursorGetWindowScale( float &flScaleX, float &flScaleY )
 
 void CursorSetPos( void *hwnd, int x, int y )
 {
-#if defined( OSX ) && defined( PLATFORM_64BITS )
-	float flScaleX, flScaleY;
-	if ( s_bCursorVisible && CursorGetWindowScale( flScaleX, flScaleY ) )
-	{
-		x = (int)( x * flScaleX );
-		y = (int)( y * flScaleY );
-	}
-#endif
 #if defined( USE_SDL )
 	if ( s_bCursorVisible )
 #endif

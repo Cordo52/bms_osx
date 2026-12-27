@@ -375,9 +375,14 @@ void MacGameToggleFullScreen()
 		!videomode->IsWindowedMode() );
 }
 
-void MacGameZoom( int maxWidth, int maxHeight, int &restoreWidth, int &restoreHeight,
-	int &zoomWidth, int &zoomHeight )
+void MacGameZoom( int maxPointWidth, int maxPointHeight, int maxBackingWidth, int maxBackingHeight,
+	int &restoreWidth, int &restoreHeight, int &zoomWidth, int &zoomHeight )
 {
+	static ConVarRef mat_hidpi( "mat_hidpi" );
+	const bool bHiDPI = !mat_hidpi.IsValid() || mat_hidpi.GetBool();
+	const int maxWidth = ( bHiDPI && maxBackingWidth > 0 ) ? maxBackingWidth : maxPointWidth;
+	const int maxHeight = ( bHiDPI && maxBackingHeight > 0 ) ? maxBackingHeight : maxPointHeight;
+
 	const int width = videomode->GetModeWidth();
 	const int height = videomode->GetModeHeight();
 	if ( restoreWidth && width == zoomWidth && height == zoomHeight )
