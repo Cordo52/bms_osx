@@ -891,6 +891,9 @@ public:
 			tailSequence		= pTail->value.sequence;
          	pNext				= head.value.pNode->pNext;
 
+			// Prevent weak-memory Load-Load reordering of *pHeadSequence ahead of pNext
+			ThreadMemoryBarrier();
+
 			// Checking pNext only to force optimizer to not reorder the assignment
 			// to pNext and the compare of the sequence
 			if ( !pNext || head.value.sequence != *pHeadSequence ) 

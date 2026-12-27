@@ -512,13 +512,13 @@ public:
 		COMPILE_TIME_ASSERT( sizeof(T) == sizeof(ThreadInterlockedLong_t) );
 	}
 
-	T GetRaw() const				{ return m_value; }
+	T GetRaw() const				{ return LoadAcquire(); }
 
-	operator T() const				{ return m_value; }
+	operator T() const				{ return LoadAcquire(); }
 
-	bool operator!() const			{ return ( m_value == 0 ); }
-	bool operator==( T rhs ) const	{ return ( m_value == rhs ); }
-	bool operator!=( T rhs ) const	{ return ( m_value != rhs ); }
+	bool operator!() const			{ return ( LoadAcquire() == 0 ); }
+	bool operator==( T rhs ) const	{ return ( LoadAcquire() == rhs ); }
+	bool operator!=( T rhs ) const	{ return ( LoadAcquire() != rhs ); }
 
 	T operator++()					{ return (T)ThreadInterlockedIncrement( (ThreadInterlockedLong_t *)&m_value ); }
 	T operator++(int)				{ return operator++() - 1; }
@@ -528,7 +528,7 @@ public:
 
 	bool AssignIf( T conditionValue, T newValue )	{ return ThreadInterlockedAssignIf( (ThreadInterlockedLong_t *)&m_value, (ThreadInterlockedLong_t)newValue, (ThreadInterlockedLong_t)conditionValue ); }
 
-	T operator=( T newValue )		{ ThreadInterlockedExchange((ThreadInterlockedLong_t *)&m_value, newValue); return m_value; }
+	T operator=( T newValue )		{ ThreadInterlockedExchange((ThreadInterlockedLong_t *)&m_value, newValue); return LoadAcquire(); }
 
 	void operator+=( T add )		{ ThreadInterlockedExchangeAdd( (ThreadInterlockedLong_t *)&m_value, (ThreadInterlockedLong_t)add ); }
 	void operator-=( T subtract )	{ operator+=( -subtract ); }
@@ -536,7 +536,7 @@ public:
 		T original, result; 
 		do 
 		{ 
-			original = m_value; 
+			original = LoadAcquire(); 
 			result = original * multiplier; 
 		} while ( !AssignIf( original, result ) );
 	}
@@ -544,15 +544,24 @@ public:
 		T original, result; 
 		do 
 		{ 
-			original = m_value; 
-			result = original / divisor;
+			original = LoadAcquire(); 
+			result = original / divisor; 
 		} while ( !AssignIf( original, result ) );
 	}
 
-	T operator+( T rhs ) const		{ return m_value + rhs; }
-	T operator-( T rhs ) const		{ return m_value - rhs; }
+	T operator+( T rhs ) const		{ return LoadAcquire() + rhs; }
+	T operator-( T rhs ) const		{ return LoadAcquire() - rhs; }
 
 private:
+	FORCEINLINE T LoadAcquire() const
+	{
+#if defined( PLATFORM_ARM64 ) && defined( GNUC )
+		return __atomic_load_n( &m_value, __ATOMIC_ACQUIRE );
+#else
+		return m_value;
+#endif
+	}
+
 	volatile T m_value;
 };
 
@@ -568,11 +577,11 @@ public:
 	CInterlockedPtr() : m_value( 0 ) 				{}
 	CInterlockedPtr( T *value ) : m_value( value ) 	{}
 
-	operator T *() const			{ return m_value; }
+	operator T *() const			{ return LoadAcquire(); }
 
-	bool operator!() const			{ return ( m_value == 0 ); }
-	bool operator==( T *rhs ) const	{ return ( m_value == rhs ); }
-	bool operator!=( T *rhs ) const	{ return ( m_value != rhs ); }
+	bool operator!() const			{ return ( LoadAcquire() == 0 ); }
+	bool operator==( T *rhs ) const	{ return ( LoadAcquire() == rhs ); }
+	bool operator!=( T *rhs ) const	{ return ( LoadAcquire() != rhs ); }
 
 #if defined( PLATFORM_64BITS )
 	T *operator++()					{ return ((T *)ThreadInterlockedExchangeAdd64( (int64 *)&m_value, sizeof(T) )) + 1; }
@@ -602,14 +611,23 @@ public:
 
 	void operator-=( int subtract )	{ operator+=( -subtract ); }
 
-	T *operator+( int rhs ) const		{ return m_value + rhs; }
-	T *operator-( int rhs ) const		{ return m_value - rhs; }
-	T *operator+( unsigned rhs ) const	{ return m_value + rhs; }
-	T *operator-( unsigned rhs ) const	{ return m_value - rhs; }
-	size_t operator-( T *p ) const		{ return m_value - p; }
-	size_t operator-( const CInterlockedPtr<T> &p ) const	{ return m_value - p.m_value; }
+	T *operator+( int rhs ) const		{ return LoadAcquire() + rhs; }
+	T *operator-( int rhs ) const		{ return LoadAcquire() - rhs; }
+	T *operator+( unsigned rhs ) const	{ return LoadAcquire() + rhs; }
+	T *operator-( unsigned rhs ) const	{ return LoadAcquire() - rhs; }
+	size_t operator-( T *p ) const		{ return LoadAcquire() - p; }
+	size_t operator-( const CInterlockedPtr<T> &p ) const	{ return LoadAcquire() - p.LoadAcquire(); }
 
 private:
+	FORCEINLINE T *LoadAcquire() const
+	{
+#if defined( PLATFORM_ARM64 ) && defined( GNUC )
+		return __atomic_load_n( &m_value, __ATOMIC_ACQUIRE );
+#else
+		return m_value;
+#endif
+	}
+
 	T * volatile m_value;
 };
 
