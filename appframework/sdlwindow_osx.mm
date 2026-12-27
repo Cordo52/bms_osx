@@ -21,6 +21,21 @@ bool MacSDLWindowIsVisible( SDL_Window *pWindow, bool bFullscreen )
 		  NSEqualRects( [pNative frame], [pScreen frame] ) ) );
 }
 
+// True when Cocoa has placed the window in a native fullscreen Space even if isOnActiveSpace
+// is transiently NO while a Space transition animation is still in flight (or another Space is active).
+bool MacSDLWindowIsInFullscreenSpace( SDL_Window *pWindow )
+{
+	SDL_SysWMinfo info = {};
+	SDL_VERSION( &info.version );
+	if ( !pWindow || !SDL_GetWindowWMInfo( pWindow, &info ) || info.subsystem != SDL_SYSWM_COCOA )
+		return false;
+
+	NSWindow *pNative = info.info.cocoa.window;
+	NSScreen *pScreen = [pNative screen];
+	return pNative && pScreen && [pNative isVisible] &&
+		( ( [pNative styleMask] & NSWindowStyleMaskFullScreen ) != 0 );
+}
+
 // Height of the window's title bar in points, from its style (valid while hidden, unlike SDL3's border query).
 int MacSDLWindowTitleBarHeight( SDL_Window *pWindow )
 {

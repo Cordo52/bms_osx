@@ -8,9 +8,36 @@
 #include "SDL_opengl.h"
 #ifdef OSX
 #include <OpenGL/OpenGL.h>
+#include <atomic>
 #include <stdlib.h>
 
+// SDL 2.0.12+ (sdl2-compat); declared here because the tree's SDL headers predate SDL_metal.h.
+#if SDL_VERSION_ATLEAST( 2, 0, 12 )
+static const Uint32 kMacSDLWindowMetalFlag = SDL_WINDOW_METAL;
+#else
+static const Uint32 kMacSDLWindowMetalFlag = 0x20000000u;
+#endif
+extern "C" void SDLCALL SDL_Metal_GetDrawableSize( SDL_Window *window, int *w, int *h );
+
+static void GetMacSDLDrawableSize( SDL_Window *pWindow, int &nWide, int &nTall )
+{
+	nWide = 0;
+	nTall = 0;
+	if ( !pWindow )
+		return;
+
+	const Uint32 flags = SDL_GetWindowFlags( pWindow );
+	if ( flags & kMacSDLWindowMetalFlag )
+		SDL_Metal_GetDrawableSize( pWindow, &nWide, &nTall );
+	else if ( flags & SDL_WINDOW_OPENGL )
+		SDL_GL_GetDrawableSize( pWindow, &nWide, &nTall );
+
+	if ( nWide <= 0 || nTall <= 0 )
+		SDL_GetWindowSize( pWindow, &nWide, &nTall );
+}
+
 bool MacSDLWindowIsVisible( SDL_Window *pWindow, bool bFullscreen );
+bool MacSDLWindowIsInFullscreenSpace( SDL_Window *pWindow );
 int MacSDLWindowTitleBarHeight( SDL_Window *pWindow );
 #endif
 
@@ -296,6 +323,7 @@ public:
 	virtual void SetGammaRamp( const uint16 *pRed, const uint16 *pGreen, const uint16 *pBlue );
 			
 	virtual double GetPrevGLSwapWindowTime() { return m_flPrevGLSwapWindowTime; }
+	virtual bool IsWindowIconic();
 
 	// Called to create a game window that will be hidden, designed for
 	// getting an OpenGL context going so we can begin initializing things.
@@ -303,12 +331,17 @@ public:
 					
 private:
 #ifdef OSX
+	void UpdateCachedDrawableSize();
+	void UpdateWindowIconicState();
 	void UpdateWindowMouseMapping();
 	const char *CheckMacWindow( bool bFullscreen );
 	void RecoverMacWindow( int nDisplay, const char *pReason );
 	void FitMacWindowToDisplay( int nDisplay, bool bFill );
 	void SyncMacWindowState();
 	int m_nMacDisplayPreference;
+	std::atomic<int> m_nCachedDrawableWidth;
+	std::atomic<int> m_nCachedDrawableHeight;
+	std::atomic<bool> m_bWindowIconic;
 #endif
 	void handleKeyInput( const SDL_Event &event );
 
@@ -329,6 +362,7 @@ private:
 
 	bool m_bCursorVisible;
 	bool m_bSetMouseVisibleCalled;
+	bool m_bFocusMouseStateDirty;
 	SDL_Cursor *m_hCursor;
 	bool m_bSetMouseCursorCalled;
 
@@ -696,6 +730,11 @@ CON_COMMAND( grab_window, "grab/ungrab window." )
 }
 
 CSDLMgr::CSDLMgr()
+#ifdef OSX
+	: m_nCachedDrawableWidth( 0 )
+	, m_nCachedDrawableHeight( 0 )
+	, m_bWindowIconic( false )
+#endif
 {
 	m_Window = NULL;
 	Init();
@@ -755,9 +794,15 @@ InitReturnVal_t CSDLMgr::Init()
 	}
 
 	m_WindowShownAndRaised = false;
+#ifdef OSX
+	m_nCachedDrawableWidth.store( 0, std::memory_order_release );
+	m_nCachedDrawableHeight.store( 0, std::memory_order_release );
+	m_bWindowIconic.store( false, std::memory_order_release );
+#endif
 
 	m_bCursorVisible = true;
 	m_bSetMouseVisibleCalled = false;
+	m_bFocusMouseStateDirty = false;
 	m_hCursor = NULL;
 	m_bSetMouseCursorCalled = false;
 
@@ -1051,6 +1096,7 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 		m_nMouseTargetX = m_WindowWidth / 2;
 		m_nMouseTargetY = m_WindowHeight / 2;
 		m_nWarpDelta = Max( m_WindowHeight / 3, 200 );
+		UpdateCachedDrawableSize();
 		return true;
 	}
 #else
@@ -1107,8 +1153,9 @@ bool CSDLMgr::CreateHiddenGameWindow( const char *pTitle, int width, int height 
 	gGL->glGenFramebuffersEXT(1, &m_readFBO);
 
 #ifdef OSX
-	int drawableWidth, drawableHeight;
-	SDL_GL_GetDrawableSize( m_Window, &drawableWidth, &drawableHeight );
+	int drawableWidth = 0, drawableHeight = 0;
+	GetMacSDLDrawableSize( m_Window, drawableWidth, drawableHeight );
+	UpdateCachedDrawableSize();
 	gGL->glViewport( 0, 0, drawableWidth, drawableHeight );
 	gGL->glScissor( 0, 0, drawableWidth, drawableHeight );
 #else
@@ -1283,6 +1330,14 @@ void CSDLMgr::SetCursorPosition( int x, int y )
 #ifdef OSX
 	if ( IsSDLTestInputEnabled() )
 		return;
+#if defined( PLATFORM_64BITS )
+	// Callers pass backbuffer pixels; convert to SDL window points only at the SDL warp boundary.
+	if ( m_flMouseXScale > 0.0f && m_flMouseYScale > 0.0f )
+	{
+		x = static_cast<int>( x / m_flMouseXScale + ( x >= 0 ? 0.5f : -0.5f ) );
+		y = static_cast<int>( y / m_flMouseYScale + ( y >= 0 ? 0.5f : -0.5f ) );
+	}
+#endif
 #endif
 	SDL_WarpMouseInWindow(m_Window, x, y);
 }
@@ -1350,7 +1405,7 @@ void CSDLMgr::OnFrameRendered()
 		m_bSetMouseCursorCalled = false;
 	}
 
-	if ( m_bSetMouseVisibleCalled )
+	if ( m_bSetMouseVisibleCalled || m_bFocusMouseStateDirty )
 	{
 
 
@@ -1392,6 +1447,7 @@ void CSDLMgr::OnFrameRendered()
 		if ( bTestInput )
 		{
 			m_bSetMouseVisibleCalled = false;
+			m_bFocusMouseStateDirty = false;
 			static int s_nLastRelativeMode = -1;
 			if ( s_nLastRelativeMode != bRelativeMouseMode )
 			{
@@ -1419,6 +1475,7 @@ void CSDLMgr::OnFrameRendered()
 		}
 
 		m_bSetMouseVisibleCalled = false;
+		m_bFocusMouseStateDirty = false;
 	}
 }
 
@@ -1501,8 +1558,14 @@ void CSDLMgr::ShowPixels( CShowPixelsParams *params )
 #ifdef OSX
 	if (!params->m_noBlit)
 	{
-		int nDrawableWide, nDrawableTall;
-		SDL_GL_GetDrawableSize( m_Window, &nDrawableWide, &nDrawableTall );
+		int nDrawableWide = m_nCachedDrawableWidth.load( std::memory_order_acquire );
+		int nDrawableTall = m_nCachedDrawableHeight.load( std::memory_order_acquire );
+		if ( ( nDrawableWide <= 0 || nDrawableTall <= 0 ) && m_Window && ThreadInMainThread() )
+		{
+			UpdateCachedDrawableSize();
+			nDrawableWide = m_nCachedDrawableWidth.load( std::memory_order_acquire );
+			nDrawableTall = m_nCachedDrawableHeight.load( std::memory_order_acquire );
+		}
 		if ( nDrawableWide <= 0 || nDrawableTall <= 0 )
 			return;
 
@@ -1679,14 +1742,47 @@ void CSDLMgr::ShowPixels( CShowPixelsParams *params )
 #endif // DX_TO_GL_ABSTRACTION
 
 
+bool CSDLMgr::IsWindowIconic()
+{
 #ifdef OSX
+	return m_bWindowIconic.load( std::memory_order_acquire );
+#else
+	return false;
+#endif
+}
+
+#ifdef OSX
+void CSDLMgr::UpdateCachedDrawableSize()
+{
+	int nWide = 0, nTall = 0;
+	if ( m_Window )
+		GetMacSDLDrawableSize( m_Window, nWide, nTall );
+	if ( nWide > 0 && nTall > 0 )
+	{
+		m_nCachedDrawableWidth.store( nWide, std::memory_order_release );
+		m_nCachedDrawableHeight.store( nTall, std::memory_order_release );
+	}
+}
+
+void CSDLMgr::UpdateWindowIconicState()
+{
+	if ( !m_Window || !m_WindowShownAndRaised )
+	{
+		m_bWindowIconic.store( false, std::memory_order_release );
+		return;
+	}
+	const Uint32 flags = SDL_GetWindowFlags( m_Window );
+	const bool bIconic = ( flags & ( SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN ) ) != 0;
+	m_bWindowIconic.store( bIconic, std::memory_order_release );
+}
+
 const char *CSDLMgr::CheckMacWindow( bool bFullscreen )
 {
 	if ( ( SDL_GetWindowFlags( m_Window ) & ( SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED ) ) ||
 		!MacSDLWindowIsVisible( m_Window, bFullscreen ) )
 		return bFullscreen ? "the native fullscreen window is not visible" : "the window is not visible";
 
-	SDL_Rect windowRect, displayRect;
+	SDL_Rect windowRect = {}, displayRect = {};
 	SDL_GetWindowPosition( m_Window, &windowRect.x, &windowRect.y );
 	SDL_GetWindowSize( m_Window, &windowRect.w, &windowRect.h );
 	const int nDisplay = SDL_GetWindowDisplayIndex( m_Window );
@@ -1708,7 +1804,11 @@ void CSDLMgr::RecoverMacWindow( int nDisplay, const char *pReason )
 	m_bFullScreen = ( SDL_GetWindowFlags( m_Window ) & SDL_WINDOW_FULLSCREEN ) != 0;
 	sdl_displayindex_fullscreen.SetValue( m_bFullScreen ? SDL_GetWindowDisplayIndex( m_Window ) : -1 );
 	if ( m_bFullScreen )
+	{
+		UpdateCachedDrawableSize();
+		UpdateWindowIconicState();
 		return;
+	}
 
 	SDL_Rect bounds;
 	if ( SDL_GetDisplayUsableBounds( nDisplay, &bounds ) != 0 )
@@ -1731,6 +1831,8 @@ void CSDLMgr::RecoverMacWindow( int nDisplay, const char *pReason )
 	SDL_PumpEvents();
 	m_WindowShownAndRaised = true;
 	SDL_GetWindowSize( m_Window, &m_WindowWidth, &m_WindowHeight );
+	UpdateCachedDrawableSize();
+	UpdateWindowIconicState();
 	if ( const char *pFailure = CheckMacWindow( false ) )
 		Warning( "macOS video: windowed recovery failed because %s.\n", pFailure );
 }
@@ -1744,7 +1846,7 @@ void CSDLMgr::FitMacWindowToDisplay( int nDisplay, bool bFill )
 
 	const int nTitleBar = MacSDLWindowTitleBarHeight( m_Window );
 	const int nAreaTall = Max( 1, area.h - nTitleBar );
-	int nWide, nTall;
+	int nWide = 0, nTall = 0;
 	SDL_GetWindowSize( m_Window, &nWide, &nTall );
 	const int nNewWide = bFill ? area.w : Min( nWide, area.w );
 	const int nNewTall = bFill ? nAreaTall : Min( nTall, nAreaTall );
@@ -1760,27 +1862,34 @@ void CSDLMgr::SyncMacWindowState()
 {
 	if ( !m_Window || !m_WindowShownAndRaised )
 		return;
+	UpdateWindowIconicState();
 	const Uint32 flags = SDL_GetWindowFlags( m_Window );
 	if ( flags & ( SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED ) )
 		return;
 
+	bool bRefreshDrawable = ( m_nCachedDrawableWidth.load( std::memory_order_relaxed ) <= 0 ||
+		m_nCachedDrawableHeight.load( std::memory_order_relaxed ) <= 0 );
 	const int nDisplay = SDL_GetWindowDisplayIndex( m_Window );
 	const bool bFullScreen = ( flags & SDL_WINDOW_FULLSCREEN ) != 0;
 	if ( bFullScreen != m_bFullScreen )
 	{
-		int nWide, nTall;
+		int nWide = 0, nTall = 0;
 		SDL_GetWindowSize( m_Window, &nWide, &nTall );
 		Msg( "macOS video: the window %s fullscreen on display %d (window %dx%d points).\n",
 			bFullScreen ? "entered" : "left", nDisplay, nWide, nTall );
 		m_bFullScreen = bFullScreen;
 		sdl_displayindex_fullscreen.SetValue( bFullScreen ? nDisplay : -1 );
+		bRefreshDrawable = true;
 	}
 	if ( nDisplay >= 0 && m_nMacDisplayPreference >= 0 && nDisplay != m_nMacDisplayPreference )
 	{
 		Msg( "macOS video: the window moved to display %d.\n", nDisplay );
 		m_nMacDisplayPreference = nDisplay;
 		sdl_displayindex.SetValue( nDisplay );
+		bRefreshDrawable = true;
 	}
+	if ( bRefreshDrawable )
+		UpdateCachedDrawableSize();
 }
 #endif
 
@@ -1854,7 +1963,23 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
 				else if ( SDL_GetWindowDisplayIndex( m_Window ) != nDisplay )
 					pFailure = "fullscreen opened on a different display";
 				else
+				{
 					pFailure = CheckMacWindow( true );
+					if ( pFailure && MacSDLWindowIsInFullscreenSpace( m_Window ) )
+					{
+						// A Space transition animation may still be in flight when isOnActiveSpace is checked.
+						// Pump briefly before treating the window as lost, and avoid falling back to 1280x720
+						// if Cocoa has already placed the window in a visible native fullscreen Space.
+						for ( int nAttempt = 0; nAttempt < 10 && pFailure; ++nAttempt )
+						{
+							ThreadSleep( 15 );
+							SDL_PumpEvents();
+							pFailure = CheckMacWindow( true );
+						}
+						if ( pFailure && MacSDLWindowIsInFullscreenSpace( m_Window ) )
+							pFailure = NULL;
+					}
+				}
 			}
 		}
 
@@ -1867,6 +1992,8 @@ void CSDLMgr::SetWindowFullScreen( bool bFullScreen, int nWidth, int nHeight )
 			sdl_displayindex_fullscreen.SetValue( nDisplay );
 		}
 	}
+	UpdateCachedDrawableSize();
+	UpdateWindowIconicState();
 	UpdateWindowMouseMapping();
 #else
 	SDL_DisplayMode mode;
@@ -1954,7 +2081,7 @@ void CSDLMgr::MoveWindow( int x, int y )
 #ifdef OSX
 void CSDLMgr::UpdateWindowMouseMapping()
 {
-	int nWidth, nHeight;
+	int nWidth = 0, nHeight = 0;
 	SDL_GetWindowSize( m_Window, &nWidth, &nHeight );
 	if ( nWidth <= 0 || nHeight <= 0 )
 		return;
@@ -2005,6 +2132,7 @@ void CSDLMgr::SizeWindow( int width, int tall )
 #ifdef OSX
 	if ( !m_bFullScreen )
 		SDL_SetWindowSize( m_Window, width, tall );
+	UpdateCachedDrawableSize();
 	UpdateWindowMouseMapping();
 #else
 	SDL_SetWindowSize( m_Window, width, tall );
@@ -2033,8 +2161,10 @@ void CSDLMgr::SizeWindow( int width, int tall )
 		SDL_PumpEvents();
 		if ( const char *pFailure = CheckMacWindow( false ) )
 			RecoverMacWindow( sdl_displayindex.GetInt(), pFailure );
+		UpdateCachedDrawableSize();
 		UpdateWindowMouseMapping();
 	}
+	UpdateWindowIconicState();
 #endif
 }
 
@@ -2349,6 +2479,9 @@ void CSDLMgr::PumpWindowsMessageLoop()
 #ifdef OSX
 				if ( bTestInput && event.button.windowID != kTestInputWindowId )
 					break;
+				// Drop unfocused button presses, but always let button releases through so held buttons never stick.
+				if ( event.type == SDL_MOUSEBUTTONDOWN && !m_bHasFocus )
+					break;
 #endif
 				// SDL buttons:
 				//  1 = Left button
@@ -2374,7 +2507,7 @@ void CSDLMgr::PumpWindowsMessageLoop()
 					// For all buttons above 4, map them to 4 & 5 forever. This is because different mice
 					//	will use different mappings. Ie, mousewheel mice can do this:
 					//    4 = Wheel Forward		; These events are handled by SDL_MOUSEWHEEL and don't come through here.
-					//    5 = Wheel Back		;
+					//    5 = Wheel Back			;
 					//    6 = Wheel Tilt Left	;
 					//    7 = Wheel Tilt Right	;
 					//    8 = Browser Back
@@ -2435,6 +2568,8 @@ void CSDLMgr::PumpWindowsMessageLoop()
 #ifdef OSX
 				if ( bTestInput && event.wheel.windowID != kTestInputWindowId )
 					break;
+				if ( !m_bHasFocus )
+					break;
 #endif
 				int scroll = event.wheel.y;
 #if defined( OSX ) && SDL_VERSION_ATLEAST( 2, 0, 18 )
@@ -2472,7 +2607,23 @@ void CSDLMgr::PumpWindowsMessageLoop()
 					case SDL_WINDOWEVENT_SIZE_CHANGED:
 					case SDL_WINDOWEVENT_DISPLAY_CHANGED:
 						if ( m_Window && event.window.windowID == SDL_GetWindowID( m_Window ) )
+						{
+							UpdateCachedDrawableSize();
 							UpdateWindowMouseMapping();
+						}
+						break;
+					case SDL_WINDOWEVENT_MINIMIZED:
+					case SDL_WINDOWEVENT_HIDDEN:
+						if ( m_Window && event.window.windowID == SDL_GetWindowID( m_Window ) && m_WindowShownAndRaised )
+							m_bWindowIconic.store( true, std::memory_order_release );
+						break;
+					case SDL_WINDOWEVENT_RESTORED:
+					case SDL_WINDOWEVENT_SHOWN:
+						if ( m_Window && event.window.windowID == SDL_GetWindowID( m_Window ) )
+						{
+							UpdateWindowIconicState();
+							UpdateCachedDrawableSize();
+						}
 						break;
 #endif
 					case SDL_WINDOWEVENT_FOCUS_GAINED:
@@ -2484,7 +2635,8 @@ void CSDLMgr::PumpWindowsMessageLoop()
 						m_bHasFocus = true;
 #ifdef OSX
 						// Grab, relative mode and the hidden cursor were released with the focus (OnFrameRendered).
-						m_bSetMouseVisibleCalled = true;
+						// Use a separate dirty flag so SetMouseVisible(false) in the same frame is not suppressed.
+						m_bFocusMouseStateDirty = true;
 						if ( !bTestInput )
 #endif
 #line 2374
@@ -2512,12 +2664,18 @@ void CSDLMgr::PumpWindowsMessageLoop()
 						m_bGotMouseButtonDown = false;
 						m_nMouseXDelta = m_nMouseYDelta = 0;
 						m_bExpectSyntheticMouseMotion = false;
-						// Releases grab and relative mode (OnFrameRendered).
-						m_bSetMouseVisibleCalled = true;
+						// Release grab and relative mode immediately on focus loss rather than waiting for OnFrameRendered.
+						m_bFocusMouseStateDirty = true;
 						if ( !bTestInput )
-#endif
-#line 2400
+						{
+							SDL_SetRelativeMouseMode( SDL_FALSE );
+							SDL_SetWindowGrab( m_Window, SDL_FALSE );
 							SDL_ShowCursor( 1 );
+						}
+#else
+#line 2400
+						SDL_ShowCursor( 1 );
+#endif
 						CCocoaEvent theEvent;
 						theEvent.m_EventType = CocoaEvent_AppActivate;
 						theEvent.m_ModifierKeyMask = 0;
@@ -2672,6 +2830,11 @@ void CSDLMgr::DecWindowRefCount()
 			SDL_SetWindowGrab(m_Window, SDL_FALSE);  // just in case.
 		SDL_DestroyWindow(m_Window);
 		m_Window = NULL;
+#ifdef OSX
+		m_nCachedDrawableWidth.store( 0, std::memory_order_release );
+		m_nCachedDrawableHeight.store( 0, std::memory_order_release );
+		m_bWindowIconic.store( false, std::memory_order_release );
+#endif
 		SetAssertDialogParent( NULL );
 	}
 }
@@ -2789,8 +2952,8 @@ CON_COMMAND( mat_hidpi_info, "Print Mac window and backbuffer sizes and map an o
 	if ( !pWindow )
 		return;
 
-	int nWide, nTall;
-	uint nDrawableWide, nDrawableTall, nRenderWide, nRenderTall;
+	int nWide = 0, nTall = 0;
+	uint nDrawableWide = 0, nDrawableTall = 0, nRenderWide = 0, nRenderTall = 0;
 	SDL_GetWindowSize( pWindow, &nWide, &nTall );
 	g_pLauncherMgr->DisplayedSize( nDrawableWide, nDrawableTall );
 	g_pLauncherMgr->RenderedSize( nRenderWide, nRenderTall, false );
@@ -2801,7 +2964,7 @@ CON_COMMAND( mat_hidpi_info, "Print Mac window and backbuffer sizes and map an o
 	if ( args.ArgC() == 3 && nWide > 0 && nTall > 0 )
 	{
 		const int x = Q_atoi( args[1] ), y = Q_atoi( args[2] );
-		int nRenderX, nRenderY;
+		int nRenderX = 0, nRenderY = 0;
 		static_cast<CSDLMgr *>( g_pLauncherMgr )->MapWindowPoint( x, y, nRenderX, nRenderY );
 		Msg( "Point %d,%d maps to backbuffer %d,%d\n", x, y, nRenderX, nRenderY );
 	}
@@ -2812,14 +2975,23 @@ void CSDLMgr::DisplayedSize( uint &width, uint &height )
 {
 	SDLAPP_FUNC;
 
-	int w, h;
 #ifdef OSX
-	SDL_GL_GetDrawableSize(m_Window, &w, &h);
+	int w = m_nCachedDrawableWidth.load( std::memory_order_acquire );
+	int h = m_nCachedDrawableHeight.load( std::memory_order_acquire );
+	if ( ( w <= 0 || h <= 0 ) && m_Window && ThreadInMainThread() )
+	{
+		UpdateCachedDrawableSize();
+		w = m_nCachedDrawableWidth.load( std::memory_order_acquire );
+		h = m_nCachedDrawableHeight.load( std::memory_order_acquire );
+	}
+	width = ( w > 0 ) ? (uint)w : 0u;
+	height = ( h > 0 ) ? (uint)h : 0u;
 #else
+	int w = 0, h = 0;
 	SDL_GetWindowSize(m_Window, &w, &h);
-#endif
 	width = (uint) w;
 	height = (uint) h;
+#endif
 }
 
 void CSDLMgr::GetStackCrawl( CStackCrawlParams *params )

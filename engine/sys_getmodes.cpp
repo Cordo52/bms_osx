@@ -78,8 +78,23 @@ bool StartupScreen_Draw( int nWidth, int nHeight );
 void ClientDLL_HudVidInit( void );
 
 #if defined( OSX ) && defined( USE_SDL ) && !defined( SWDS )
+// SDL 2.0.12+ (sdl2-compat); declared here because the tree's SDL headers predate SDL_metal.h.
+#if SDL_VERSION_ATLEAST( 2, 0, 12 )
+static const Uint32 kMacSDLWindowMetalFlag = SDL_WINDOW_METAL;
+#else
+static const Uint32 kMacSDLWindowMetalFlag = 0x20000000u;
+#endif
+extern "C" void SDLCALL SDL_Metal_GetDrawableSize( SDL_Window *window, int *w, int *h );
+
+static bool s_bMacHiDPIChanged = false;
+static void OnMacHiDPIChanged( IConVar *pConVar, const char *pOldValue, float flOldValue )
+{
+	s_bMacHiDPIChanged = true;
+}
+
 static ConVar mat_hidpi( "mat_hidpi", "1", FCVAR_ARCHIVE,
-	"Render at native backing resolution on macOS. Set to 0 to render in window points." );
+	"Render at native backing resolution on macOS. Set to 0 to render in window points.",
+	OnMacHiDPIChanged );
 static ConVar mat_hidpi_ui_scale( "mat_hidpi_ui_scale", "1", FCVAR_HIDDEN,
 	"Backbuffer pixels per window point for fixed-size UI." );
 
@@ -95,17 +110,50 @@ static int MacVideoDisplay( SDL_Window *pWindow )
 	return nDisplay >= 0 && nDisplay < SDL_GetNumVideoDisplays() ? nDisplay : 0;
 }
 
+static void MacFlushMaterialSystemForWindowOp()
+{
+	if ( !materials )
+		return;
+	MaterialLock_t hMacLock = materials->Lock();
+	IGLShaderPreload *pPreload = static_cast<IGLShaderPreload *>(
+		materials->QueryInterface( GL_SHADER_PRELOAD_INTERFACE_VERSION ) );
+	if ( pPreload && pPreload->HasPendingShaderPreload() )
+		pPreload->StopBackgroundShaderPreload();
+	materials->Unlock( hMacLock );
+}
+
+static void MacQueryDrawableSize( SDL_Window *pWindow, int &nWide, int &nTall )
+{
+	nWide = 0;
+	nTall = 0;
+	if ( !pWindow )
+		return;
+
+	const Uint32 flags = SDL_GetWindowFlags( pWindow );
+	if ( flags & kMacSDLWindowMetalFlag )
+		SDL_Metal_GetDrawableSize( pWindow, &nWide, &nTall );
+	else if ( flags & SDL_WINDOW_OPENGL )
+		SDL_GL_GetDrawableSize( pWindow, &nWide, &nTall );
+
+	if ( nWide <= 0 || nTall <= 0 )
+		SDL_GetWindowSize( pWindow, &nWide, &nTall );
+}
+
 static void MacRenderSize( SDL_Window *pWindow, int &nWide, int &nTall )
 {
+	nWide = 0;
+	nTall = 0;
+	if ( !pWindow )
+		return;
 	if ( mat_hidpi.GetBool() )
-		SDL_GL_GetDrawableSize( pWindow, &nWide, &nTall );
+		MacQueryDrawableSize( pWindow, nWide, nTall );
 	else
 		SDL_GetWindowSize( pWindow, &nWide, &nTall );
 }
 
 static bool MacUpdateFixedUIScale( SDL_Window *pWindow, int nRenderTall )
 {
-	int nPointsWide, nPointsTall;
+	int nPointsWide = 0, nPointsTall = 0;
 	SDL_GetWindowSize( pWindow, &nPointsWide, &nPointsTall );
 	if ( nPointsTall <= 0 )
 		return false;
@@ -125,9 +173,9 @@ static void MacRenderSizeToWindowPoints( SDL_Window *pWindow, int &nWide, int &n
 	if ( !mat_hidpi.GetBool() )
 		return;
 
-	int nPointsWide, nPointsTall, nPixelWide, nPixelTall;
+	int nPointsWide = 0, nPointsTall = 0, nPixelWide = 0, nPixelTall = 0;
 	SDL_GetWindowSize( pWindow, &nPointsWide, &nPointsTall );
-	SDL_GL_GetDrawableSize( pWindow, &nPixelWide, &nPixelTall );
+	MacQueryDrawableSize( pWindow, nPixelWide, nPixelTall );
 	if ( nPointsWide > 0 && nPointsTall > 0 && nPixelWide > 0 && nPixelTall > 0 )
 	{
 		nWide = Max( 1, RoundFloatToInt( (double)nWide * nPointsWide / nPixelWide ) );
@@ -764,7 +812,7 @@ bool CVideoMode_Common::CreateGameWindow( int nWidth, int nHeight, bool bWindowe
 
 			// Fullscreen desktop can follow the desktop backing size too. A saved
 			// lower fullscreen resolution remains an explicit render size.
-			int nPointsWide, nPointsTall, nWide, nTall;
+			int nPointsWide = 0, nPointsTall = 0, nWide = 0, nTall = 0;
 			SDL_GetWindowSize( pWindow, &nPointsWide, &nPointsTall );
 			MacRenderSize( pWindow, nWide, nTall );
 			m_bMacMatchDesktop = !bActualWindowed && ( g_bMacDesktopVideoMode ||
@@ -793,7 +841,7 @@ bool CVideoMode_Common::CreateGameWindow( int nWidth, int nHeight, bool bWindowe
 		SaveMacStartupVideoConfig();
 		if ( !m_bVROverride )
 		{
-			int nPointsWide, nPointsTall;
+			int nPointsWide = 0, nPointsTall = 0;
 			SDL_Window *pWindow = MacGameWindow();
 			SDL_GetWindowSize( pWindow, &nPointsWide, &nPointsTall );
 			Msg( "macOS video: startup mode on display %d: %s, window %dx%d points, backbuffer %dx%d pixels%s\n",
@@ -2648,15 +2696,11 @@ bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed
 #if defined( OSX ) && defined( USE_SDL ) && !defined( SWDS )
 	if ( m_bSetModeOnce && !InEditMode() && !m_bVROverride && nWidth > 0 && nHeight > 0 )
 	{
+		s_bMacHiDPIChanged = false;
 		// Finish the queued present before Cocoa replaces the drawable.
 		// Otherwise OverrideConfig's Lock waits for a swap that is itself
 		// waiting on the main thread after SDL_SetWindowSize.
-		MaterialLock_t hMacLock = materials->Lock();
-		IGLShaderPreload *pPreload = static_cast<IGLShaderPreload *>(
-			materials->QueryInterface( GL_SHADER_PRELOAD_INTERFACE_VERSION ) );
-		if ( pPreload && pPreload->HasPendingShaderPreload() )
-			pPreload->StopBackgroundShaderPreload();
-		materials->Unlock( hMacLock );
+		MacFlushMaterialSystemForWindowOp();
 
 		SDL_Window *pWindow = MacGameWindow();
 		if ( bWindowed )
@@ -2673,7 +2717,7 @@ bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed
 				? SDL_FALSE : SDL_TRUE );
 			// A window the chosen display took over fits in its usable area and is centred there.
 			const int nDisplay = SDL_GetWindowDisplayIndex( pWindow );
-			int nAreaX, nAreaY, nAreaWide, nAreaTall;
+			int nAreaX = 0, nAreaY = 0, nAreaWide = 0, nAreaTall = 0;
 			const bool bMoved = nDisplay != nOldDisplay;
 			if ( bMoved && MacUsableWindowArea( nDisplay, nAreaX, nAreaY, nAreaWide, nAreaTall ) )
 			{
@@ -2692,7 +2736,7 @@ bool CVideoMode_MaterialSystem::SetMode( int nWidth, int nHeight, bool bWindowed
 		else
 		{
 			g_pLauncherMgr->SetWindowFullScreen( true, nWidth, nHeight );
-			int nDesktopWide, nDesktopTall;
+			int nDesktopWide = 0, nDesktopTall = 0;
 			MacRenderSize( pWindow, nDesktopWide, nDesktopTall );
 			if ( nDesktopWide <= 0 || nDesktopTall <= 0 )
 				return false;
@@ -2790,6 +2834,9 @@ void CVideoMode_MaterialSystem::UpdateMacDrawable()
 	if ( !pWindow || ( SDL_GetWindowFlags( pWindow ) & SDL_WINDOW_MINIMIZED ) )
 		return;
 
+	const bool bHiDPIChanged = s_bMacHiDPIChanged;
+	s_bMacHiDPIChanged = false;
+
 	RefreshMacVideoModes( MacVideoDisplay( pWindow ) );
 
 	MaterialSystem_Config_t config = *g_pMaterialSystemConfig;
@@ -2804,13 +2851,16 @@ void CVideoMode_MaterialSystem::UpdateMacDrawable()
 			bWindowed && ( SDL_GetWindowFlags( pWindow ) & SDL_WINDOW_BORDERLESS ) != 0 );
 		m_bMacMatchDesktop = !bWindowed;
 	}
-	else if ( !config.Windowed() && !m_bMacMatchDesktop )
+	else if ( !config.Windowed() && !m_bMacMatchDesktop && !bHiDPIChanged )
 		return;
 
-	int nWide, nTall;
+	int nWide = 0, nTall = 0;
 	MacRenderSize( pWindow, nWide, nTall );
 	if ( nWide <= 0 || nTall <= 0 )
 		return;
+
+	if ( bHiDPIChanged && !bWindowed )
+		m_bMacMatchDesktop = true;
 
 	if ( bModeChanged )
 		Msg( "macOS video: now %s on display %d, backbuffer %dx%d pixels\n", bWindowed ? "windowed" : "fullscreen",
@@ -2830,6 +2880,8 @@ void CVideoMode_MaterialSystem::UpdateMacDrawable()
 
 	config.m_VideoMode.m_Width = nWide;
 	config.m_VideoMode.m_Height = nTall;
+	// Drain queued present and stop any pending background shader preload before overriding config.
+	MacFlushMaterialSystemForWindowOp();
 	OverrideMaterialSystemConfig( config );
 }
 
@@ -2945,14 +2997,25 @@ void CVideoMode_MaterialSystem::RestoreVideo( void )
     if ( IsWindowedMode() )
         return;
 
-#if defined( USE_SDL )
+#if defined( OSX ) && defined( USE_SDL ) && !defined( SWDS )
+	SDL_Window *pWindow = MacGameWindow();
+	if ( !pWindow )
+		return;
+	const Uint32 flags = SDL_GetWindowFlags( pWindow );
+	// In macOS Spaces fullscreen, Cmd+Tab back activates the existing fullscreen Space;
+	// skip redundant SDL_ShowWindow/SetWindowFullScreen calls when already fullscreen and visible.
+	if ( ( flags & SDL_WINDOW_FULLSCREEN ) && !( flags & ( SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN ) ) )
+		return;
+	// Drain the queued render thread and stop background shader preload before mutating SDL/Cocoa fullscreen state.
+	if ( m_bSetModeOnce )
+		MacFlushMaterialSystemForWindowOp();
+	SDL_ShowWindow( pWindow );
+	g_pLauncherMgr->SetWindowFullScreen( true, GetModeWidth(), GetModeHeight() );
+#elif defined( USE_SDL )
 	SDL_ShowWindow( (SDL_Window*)game->GetMainWindow() );
+	AdjustWindow( GetModeWidth(), GetModeHeight(), GetModeBPP(), IsWindowedMode(), NoWindowBorder() );
 #else
 	ShowWindow( (HWND)game->GetMainWindow(), SW_SHOWNORMAL );
-#endif
-#if defined( OSX ) && defined( USE_SDL ) && !defined( SWDS )
-	g_pLauncherMgr->SetWindowFullScreen( true, GetModeWidth(), GetModeHeight() );
-#else
 	AdjustWindow( GetModeWidth(), GetModeHeight(), GetModeBPP(), IsWindowedMode(), NoWindowBorder() );
 #endif
 }

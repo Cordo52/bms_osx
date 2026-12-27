@@ -9,6 +9,9 @@
 #ifndef _WIN32
 
 #include "appframework/ilaunchermgr.h"
+#if defined( USE_SDL )
+ILauncherMgr *g_pLauncherMgr = NULL;
+#endif
 
 // LINUX path taken from //Steam/main/src/tier0/platform_posix.cpp - Returns installed RAM in MB. 
 static unsigned long GetInstalledRAM()
@@ -63,8 +66,10 @@ void Sleep( unsigned int ms )
 
 bool IsIconic( VD3DHWND hWnd )
 {
-	// FIXME for now just act non-minimized all the time
-	//DebuggerBreak();
+#if defined( OSX ) && defined( USE_SDL )
+	if ( g_pLauncherMgr )
+		return g_pLauncherMgr->IsWindowIconic();
+#endif
 	return false;
 }
 

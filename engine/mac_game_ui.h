@@ -8,7 +8,7 @@ struct SDL_Window;
 void MacGameInstallDesktopUI( SDL_Window *sdlWindow, const void *iconBytes, size_t iconSize );
 void MacGameRemoveDesktopUI();
 void MacGameToggleFullScreen();
-void MacGameZoom( int maxWidth, int maxHeight, int &restoreWidth, int &restoreHeight,
-	int &zoomWidth, int &zoomHeight );
+void MacGameZoom( int maxPointWidth, int maxPointHeight, int maxBackingWidth, int maxBackingHeight,
+	int &restoreWidth, int &restoreHeight, int &zoomWidth, int &zoomHeight );
 
 #endif

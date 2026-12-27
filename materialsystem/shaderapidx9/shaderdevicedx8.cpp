@@ -24,6 +24,9 @@
 #include "vertexshaderdx8.h"
 #include "recording.h"
 #include "winutils.h"
+#if !defined( _WIN32 ) && defined( USE_SDL )
+#include "appframework/ilaunchermgr.h"
+#endif
 #include "tier0/vprof_telemetry.h"
 #ifdef _WIN32
 #include "Color.h"
@@ -150,6 +153,9 @@ bool CShaderDeviceMgrDx8::Connect( CreateInterfaceFn factory )
 #if defined ( DX_TO_GL_ABSTRACTION )
 	gGL = ToGLConnectLibraries( factory );
 #endif
+#if !defined( _WIN32 ) && defined( USE_SDL )
+	g_pLauncherMgr = (ILauncherMgr *)factory( SDLMGR_INTERFACE_VERSION, NULL );
+#endif
 
 #if defined(IS_WINDOWS_PC) && defined(SHADERAPIDX9) && !defined(RECORDING) && !defined( DX_TO_GL_ABSTRACTION )
 	m_pD3D = NULL;
@@ -257,6 +263,9 @@ void CShaderDeviceMgrDx8::Disconnect()
 
 #if defined ( DX_TO_GL_ABSTRACTION )
 	ToGLDisconnectLibraries();
+#endif
+#if !defined( _WIN32 ) && defined( USE_SDL )
+	g_pLauncherMgr = NULL;
 #endif
 
 	BaseClass::Disconnect();
